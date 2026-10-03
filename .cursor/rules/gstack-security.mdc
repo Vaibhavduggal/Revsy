@@ -20,6 +20,6 @@ See `docs/SECURITY.md` for Strix dynamic scans and env checklist.
 
 - Never commit `server/.env` or paste secrets into issues/chat
 - Production: `CRON_SECRET`, `FRONTEND_URL`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN` required
-- Sign-up is **invite-only** in production unless `SIGNUP_MODE=open`
+- Sign-up is **open** by default; use `SIGNUP_MODE=invite_only` only when locking registration
 - Admin routes must stay behind `adminAuth`; no service role keys in client
 - Run `npm run security:audit` before deploy

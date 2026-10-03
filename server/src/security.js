@@ -6,12 +6,10 @@ export function isProduction() {
   return process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
 }
 
-/** Invite-only by default in production (local outreach model). Set SIGNUP_MODE=open to allow public signup. */
+/** Public sign-up by default. Set SIGNUP_MODE=invite_only to restrict to Admin invites. */
 export function inviteOnlySignup() {
-  const mode = String(process.env.SIGNUP_MODE || '').toLowerCase();
-  if (mode === 'open') return false;
-  if (mode === 'invite_only') return true;
-  return isProduction();
+  const mode = String(process.env.SIGNUP_MODE || 'open').toLowerCase();
+  return mode === 'invite_only';
 }
 
 export function cronAuthRequired() {

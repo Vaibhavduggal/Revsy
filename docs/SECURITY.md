@@ -1,10 +1,8 @@
 # Revsy security
 
-## Your operating model (invite-only)
+## Sign-up mode
 
-Production defaults to **invite-only sign-up** (`SIGNUP_MODE` unset or `invite_only`). You onboard local businesses via Admin invites; random visitors cannot create accounts.
-
-Set `SIGNUP_MODE=open` only if you intentionally want public registration.
+**Public sign-up is the default** (`SIGNUP_MODE=open` or unset). Set `SIGNUP_MODE=invite_only` on Vercel only if you want to block registration without an Admin invite.
 
 ## Environment variables (Vercel + local)
 

@@ -5,6 +5,7 @@ import { useToast } from '../components/useToast.jsx';
 import { useAuth } from '../auth-context.jsx';
 import { getCopy } from '../utils/categoryCopy.js';
 import { clearOnboardingIntent, markOnboardingIntent } from '../utils/onboardingIntent.js';
+import WaitingForApproval from '../components/onboarding/WaitingForApproval.jsx';
 
 const ONB_STEPS = [
   { n: 1, label: 'Your business' },
@@ -77,11 +78,11 @@ export default function Onboarding() {
 
   useEffect(() => { load(); }, []);
   useEffect(() => {
-    if (status?.approvalStatus === 'pending_approval' && status?.googleConnected) {
+    if (status?.approvalStatus === 'pending_approval' && status?.categorySet) {
       const id = setInterval(load, 3000);
       return () => clearInterval(id);
     }
-  }, [status?.approvalStatus, status?.googleConnected]);
+  }, [status?.approvalStatus, status?.categorySet]);
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
     if (p.get('google') === 'success') {
@@ -174,22 +175,17 @@ export default function Onboarding() {
     );
   }
 
-  if (status?.approvalStatus === 'pending_approval' && status?.googleConnected && !status?.needsLocation) {
+  if (status?.approvalStatus === 'pending_approval' && status?.categorySet) {
     return (
-      <div className="editorial-shell">
-        <div className="page" style={{ maxWidth: 640 }}>
-          <OnboardingProgress current={3} />
-          <div className="card" style={{ textAlign: 'center', padding: 40, borderLeft: '4px solid var(--accent)', marginTop: 16 }}>
-            <h3>Waiting for admin approval</h3>
-            <div className="sub" style={{ marginTop: 8 }}>
-              Your Google account and review permissions are connected. The Revsy platform owner still needs to approve your business before WhatsApp setup unlocks.
-            </div>
-            <div className="pill" style={{ marginTop: 16, display: 'inline-block' }}>Checking every few seconds…</div>
-            <div className="csv-hint" style={{ marginTop: 12 }}>Connected as {status.googleAccountEmail || 'your Google account'}</div>
-          </div>
-          {node}
-        </div>
-      </div>
+      <>
+        <WaitingForApproval
+          businessName={status.name || bizName}
+          googleConnected={!!status.googleConnected}
+          googleAccountEmail={status.googleAccountEmail}
+          onConnectGoogle={connectGoogle}
+        />
+        {node}
+      </>
     );
   }
 
