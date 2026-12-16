@@ -9,14 +9,14 @@ import WaitingForApproval from '../components/onboarding/WaitingForApproval.jsx'
 
 const ONB_STEPS = [
   { n: 1, label: 'Your business' },
-  { n: 2, label: 'Connect Google' },
-  { n: 3, label: 'Admin approval' },
+  { n: 2, label: 'Call with Vaibhav' },
+  { n: 3, label: 'Connect Google' },
   { n: 4, label: 'Connect WhatsApp' },
 ];
 const ONB_TITLES = {
   1: 'Step 1 of 4: Your business',
-  2: 'Step 2 of 4: Connect Google',
-  3: 'Step 3 of 4: Waiting for approval',
+  2: 'Step 2 of 4: Onboarding call',
+  3: 'Step 3 of 4: Connect Google',
   4: 'Step 4 of 4: Connect WhatsApp',
 };
 
@@ -54,6 +54,7 @@ export default function Onboarding() {
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [publicCfg, setPublicCfg] = useState({});
 
   const load = async () => {
     try {
@@ -78,6 +79,9 @@ export default function Onboarding() {
 
   useEffect(() => { load(); }, []);
   useEffect(() => {
+    fetch('/api/config/public').then((r) => r.json()).then(setPublicCfg).catch(() => {});
+  }, []);
+  useEffect(() => {
     if (status?.approvalStatus === 'pending_approval' && status?.categorySet) {
       const id = setInterval(load, 3000);
       return () => clearInterval(id);
@@ -93,6 +97,10 @@ export default function Onboarding() {
     }
     if (p.get('google') === 'signin') {
       show('Signed in with Google — connect your Business Profile below.');
+      window.history.replaceState({}, '', '/onboarding');
+    }
+    if (p.get('call') === 'required') {
+      show('Book your onboarding call first. Google and WhatsApp unlock after the call.');
       window.history.replaceState({}, '', '/onboarding');
     }
     if (p.get('google') === 'error') show('Google Business connect failed. Add your Gmail as an OAuth test user if the app is in Testing mode.');
@@ -180,9 +188,8 @@ export default function Onboarding() {
       <>
         <WaitingForApproval
           businessName={status.name || bizName}
-          googleConnected={!!status.googleConnected}
-          googleAccountEmail={status.googleAccountEmail}
-          onConnectGoogle={connectGoogle}
+          bookingUrl={publicCfg.bookingUrl}
+          contactEmail={publicCfg.contactEmail}
         />
         {node}
       </>
@@ -201,7 +208,7 @@ export default function Onboarding() {
         <div className="page" style={{ maxWidth: 640 }}>
           <h1>Welcome to Revsy</h1>
           <OnboardingProgress current={1} />
-          <div className="sub">Tell us about your business — then connect Google and WhatsApp.</div>
+          <div className="sub">Tell us about your business. Next we'll set up a quick call, then you connect Google and WhatsApp.</div>
           <form className="card glass-card" style={{ marginTop: 20 }} onSubmit={saveProfile} data-testid="profile-step">
             <h3>Business details</h3>
             <div className="field" style={{ marginTop: 16 }}>
@@ -228,8 +235,8 @@ export default function Onboarding() {
     <div className="editorial-shell">
       <div className="page" style={{ maxWidth: 640 }}>
         <h1>Welcome to Revsy</h1>
-        <OnboardingProgress current={canDoWhatsapp ? 4 : 2} />
-        <div className="sub">Finish these steps in order. Your dashboard stays locked until Google, approval, and WhatsApp are all done.</div>
+        <OnboardingProgress current={googleDone && !status?.needsLocation ? 4 : 3} />
+        <div className="sub">Thanks for the call! Connect Google, then WhatsApp, and your dashboard opens.</div>
 
         <div className="card glass-card" style={{ marginTop: 20, borderLeft: googleDone ? '4px solid var(--accent)' : '4px solid var(--line)' }}>
           <h3>1. Connect Google Business Profile {googleDone && <span style={{ color: 'var(--accent)' }}> ✓</span>}</h3>
@@ -258,7 +265,7 @@ export default function Onboarding() {
         <div className="card glass-card" style={{ marginTop: 16, borderLeft: waDone ? '4px solid var(--accent)' : '4px solid var(--line)', opacity: canDoWhatsapp ? 1 : 0.6 }}>
           <h3>2. Connect WhatsApp {waDone && <span style={{ color: 'var(--accent)' }}> ✓</span>}</h3>
           <div className="sub">Use your SMSwala.in WhatsApp Business API credentials. Revsy sends review requests and reads replies for your AI dashboard.</div>
-          {!canDoWhatsapp && <div className="csv-hint" style={{ marginTop: 8 }}>Connect Google and wait for approval before this step.</div>}
+          {!canDoWhatsapp && <div className="csv-hint" style={{ marginTop: 8 }}>This unlocks after your onboarding call.</div>}
           <form onSubmit={saveWhatsapp} style={{ marginTop: 14 }}>
             <div className="field">
               <label>Provider</label>
@@ -318,7 +325,7 @@ export default function Onboarding() {
           <div className="flex between">
             <div>
               <b>Ready for your dashboard?</b>
-              <div className="muted" style={{ fontSize: 13 }}>Need: {googleDone && !status?.needsLocation ? '✓ Google' : '✗ Google'} · {status?.approvalStatus === 'approved' ? '✓ Approved' : '✗ Approved'} · {waDone ? '✓ WhatsApp' : '✗ WhatsApp'}</div>
+              <div className="muted" style={{ fontSize: 13 }}>Need: {googleDone && !status?.needsLocation ? '✓ Google' : '✗ Google'} · {status?.approvalStatus === 'approved' ? '✓ Call done' : '✗ Call done'} · {waDone ? '✓ WhatsApp' : '✗ WhatsApp'}</div>
             </div>
             <button className="btn" disabled={!bothDone} onClick={complete}>Go to dashboard</button>
           </div>

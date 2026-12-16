@@ -224,6 +224,8 @@ router.get('/config/public', (_req, res) => {
   res.json({
     ...getPublicSupabaseConfig(),
     signupMode: inviteOnlySignup() ? 'invite_only' : 'open',
+    bookingUrl: String(process.env.BOOKING_URL || '').trim() || null,
+    contactEmail: String(process.env.CONTACT_EMAIL || '').trim() || null,
   });
 });
 
@@ -354,9 +356,9 @@ async function findOrCreateBusinessForGoogle({ email, businessName, mode }) {
     google_connected: false,
     google_account_email: null,
     onboarding_completed: false,
-    approval_status: 'pending_approval',
+    approval_status: preApproved ? 'approved' : 'pending_approval',
     pre_approved: preApproved,
-    approved_at: null,
+    approved_at: preApproved ? new Date().toISOString() : null,
     rejected_at: null,
     category: 'restaurant',
     category_set: false,
@@ -519,9 +521,9 @@ router.post('/auth/supabase', authRateLimiter, async (req, res) => {
       google_connected: false,
       google_account_email: null,
       onboarding_completed: false,
-      approval_status: 'pending_approval',
+      approval_status: preApproved ? 'approved' : 'pending_approval',
       pre_approved: preApproved,
-      approved_at: null,
+      approved_at: preApproved ? new Date().toISOString() : null,
       rejected_at: null,
       category: 'restaurant',
       category_set: false,
@@ -1303,6 +1305,9 @@ router.post('/onboarding/profile', auth, async (req, res) => {
 });
 
 router.post('/onboarding/whatsapp', auth, async (req, res) => {
+  if (req.business.approvalStatus !== 'approved') {
+    return res.status(403).json({ error: 'Book your onboarding call first. WhatsApp setup unlocks after the call.' });
+  }
   const db = getDb();
   const { apiKey, phoneNumberId, provider, campaignName, templateId } = req.body || {};
   if (!apiKey || !String(apiKey).trim()) return res.status(400).json({ error: 'WhatsApp API key is required' });
@@ -1337,6 +1342,10 @@ router.get('/auth/google', async (req, res) => {
   }
   if (!businessId && req.business) businessId = req.business.id;
   if (!businessId) return res.status(401).json({ error: 'Unauthorized — login first' });
+  const gateBiz = await getBusiness(businessId);
+  if (!gateBiz || gateBiz.approvalStatus !== 'approved') {
+    return res.redirect(`${resolveFrontendUrl(req)}/onboarding?call=required`);
+  }
   const clientId = googleClientId();
   const redirectUri = resolveGoogleRedirectUri(req);
   if (!clientId || !redirectUri) {
@@ -1582,10 +1591,10 @@ router.post('/signup', signupRateLimiter, async (req, res) => {
     message_template: templates.gate, message_templates: templates, delay_seconds: 1800, demo_mode: false, subscription_status: 'trial', created_at: new Date().toISOString(),
     reviews_received: 0, place_id: '', whatsapp_bsp: '', whatsapp_api_key: '', whatsapp_phone_number_id: '', whatsapp_status: 'not_connected',
     google_access_token: null, google_refresh_token: null, google_token_expires_at: null, google_connected: false, google_account_email: null, onboarding_completed: false,
-    approval_status: 'pending_approval', pre_approved: preApproved, approved_at: null, rejected_at: null,
+    approval_status: preApproved ? 'approved' : 'pending_approval', pre_approved: preApproved, approved_at: preApproved ? new Date().toISOString() : null, rejected_at: null,
     category: 'restaurant', category_set: false,
   };
-  // if pre-approved, we will approve after Google connect, not immediately - keep pending for now, but mark pre_approved
+  // Invited businesses were set up by the owner directly, so they skip the onboarding-call gate.
   await db.from('businesses').insert(business);
   const token = newToken();
   await db.from('sessions').insert({ token, business_id: business.id, created_at: new Date().toISOString() });
