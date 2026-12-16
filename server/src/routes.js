@@ -13,13 +13,20 @@ import { extractInboundMessages, extractDeliveryStatuses } from './sentimentFlow
 import { handleCustomerInbound, handleInboundText, applyDeliveryStatus } from './inbound.js';
 import {
   assertCronAuthorized,
+  extractPhoneNumberIds,
   inboundWebhookAuthorized,
+  webhookAuthorized,
   inviteOnlySignup,
   isProduction,
   sanitizeShortText,
   validatePassword,
 } from './security.js';
-import { authRateLimiter, signupRateLimiter, webhookRateLimiter } from './securityMiddleware.js';
+import { authRateLimiter, signupRateLimiter, webhookRateLimiter, publicFeedbackRateLimiter } from './securityMiddleware.js';
+import { normalizePhone, phoneTail } from './phone.js';
+
+/** Don't message the same phone again within this many days (protects the business from spamming). */
+const RESEND_COOLDOWN_DAYS = Number(process.env.RESEND_COOLDOWN_DAYS || 30);
+const MAX_IMPORT_ROWS = 1000;
 
 const router = Router();
 
@@ -127,19 +134,22 @@ async function performSendNow(business, customer, request) {
 
 export function resumeScheduledSends() {}
 
-async function buildWeekly(businessId) {
-  const db = getDb();
+function buildWeekly(reqs) {
   const weeks = [];
   const now = new Date();
   for (let i = 7; i >= 0; i--) {
     const end = new Date(now);
     end.setDate(end.getDate() - i * 7);
-    end.setHours(0, 0, 0, 0);
+    if (i > 0) end.setHours(0, 0, 0, 0);
     const start = new Date(end);
     start.setDate(start.getDate() - 7);
-    const label = `W${weeks.length + 1}`;
-    const { count } = await db.rpc('count_requests_in_range', { p_business_id: businessId, p_start: start.toISOString(), p_end: end.toISOString() }).single().then(r => r.data || { count: 0 }).catch(() => ({ count: 0 }));
-    weeks.push({ label, count: count || 0 });
+    if (i === 0) start.setHours(0, 0, 0, 0);
+    const count = reqs.filter((r) => {
+      if (r.status === 'Scheduled') return false;
+      const d = new Date(r.sentAt || r.createdAt);
+      return d >= start && d < end;
+    }).length;
+    weeks.push({ label: `W${weeks.length + 1}`, count });
   }
   return weeks;
 }
@@ -191,7 +201,12 @@ async function getFeedbackForBusiness(businessId) {
 router.post('/login', authRateLimiter, async (req, res) => {
   const { email, password } = req.body || {};
   const db = getDb();
-  const { data: bizData } = await db.from('businesses').select('*').eq('owner_email', email).single();
+  const raw = String(email || '').trim();
+  if (!raw) return res.status(401).json({ error: 'Invalid email or password' });
+  let { data: bizData } = await db.from('businesses').select('*').eq('owner_email', raw.toLowerCase()).maybeSingle();
+  if (!bizData && raw !== raw.toLowerCase()) {
+    ({ data: bizData } = await db.from('businesses').select('*').eq('owner_email', raw).maybeSingle());
+  }
   if (!bizData || !verifyPassword(password || '', bizData.password)) {
     return res.status(401).json({ error: 'Invalid email or password' });
   }
@@ -244,13 +259,21 @@ function verifyWhatsappWebhook(req, res) {
   return res.status(403).json({ error: 'Forbidden' });
 }
 
+async function businessIdsForPayload(payload) {
+  const numberIds = extractPhoneNumberIds(payload);
+  if (!numberIds.length) return null;
+  const { data } = await getDb().from('businesses').select('id').in('whatsapp_phone_number_id', numberIds);
+  return data?.length ? data.map((b) => b.id) : null;
+}
+
 async function processWebhookPayload(payload, res) {
   const messages = extractInboundMessages(payload);
   const statuses = extractDeliveryStatuses(payload);
+  const businessIds = await businessIdsForPayload(payload);
   const results = [];
   for (const msg of messages) {
     try {
-      results.push(await handleInboundText(msg.phone, msg.text));
+      results.push(await handleInboundText(msg.phone, msg.text, { businessIds }));
     } catch (e) {
       results.push({ ok: false, phone: msg.phone, error: e.message });
     }
@@ -258,28 +281,33 @@ async function processWebhookPayload(payload, res) {
   let deliveries = 0;
   for (const st of statuses) {
     try {
-      const r = await applyDeliveryStatus(st.phone, st.status);
+      const r = await applyDeliveryStatus(st.phone, st.status, { businessIds });
       if (r?.ok && !r.skipped) deliveries += 1;
     } catch (e) {
       results.push({ ok: false, phone: st.phone, error: e.message });
     }
   }
-  res.json({ ok: true, received: messages.length, deliveries, results });
+  // Don't echo per-customer details back to the caller.
+  res.json({ ok: true, received: messages.length, deliveries, matched: results.filter((r) => r?.ok).length });
 }
 
 router.get('/webhooks/whatsapp', webhookRateLimiter, verifyWhatsappWebhook);
 router.post('/webhooks/whatsapp', webhookRateLimiter, async (req, res) => {
+  if (!webhookAuthorized(req)) return res.status(403).json({ error: 'Forbidden' });
   try {
     await processWebhookPayload(req.body || {}, res);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('webhook failed:', e.message);
+    res.status(500).json({ error: 'Webhook processing failed' });
   }
 });
 router.post('/webhooks/aisensy', webhookRateLimiter, async (req, res) => {
+  if (!webhookAuthorized(req)) return res.status(403).json({ error: 'Forbidden' });
   try {
     await processWebhookPayload(req.body || {}, res);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('webhook failed:', e.message);
+    res.status(500).json({ error: 'Webhook processing failed' });
   }
 });
 router.post('/webhooks/inbound', webhookRateLimiter, async (req, res) => {
@@ -289,7 +317,8 @@ router.post('/webhooks/inbound', webhookRateLimiter, async (req, res) => {
   try {
     await processWebhookPayload(req.body || {}, res);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    console.error('webhook failed:', e.message);
+    res.status(500).json({ error: 'Webhook processing failed' });
   }
 });
 
@@ -541,7 +570,7 @@ router.post('/auth/supabase', authRateLimiter, async (req, res) => {
 router.post('/admin/login', authRateLimiter, async (req, res) => {
   const { email, password } = req.body || {};
   const db = getDb();
-  const { data } = await db.from('admins').select('*').eq('email', email).single();
+  const { data } = await db.from('admins').select('*').eq('email', String(email || '').trim().toLowerCase()).maybeSingle();
   if (!data || !verifyPassword(password || '', data.password_hash)) {
     return res.status(401).json({ error: 'Invalid email or password' });
   }
@@ -581,7 +610,7 @@ router.get('/dashboard', auth, async (req, res) => {
     });
   res.json({
     stats: { totalSent: sent, totalReceived: received, conversionRate: sent ? Math.round((received / sent) * 1000) / 10 : 0 },
-    weekly: await buildWeekly(biz.id),
+    weekly: buildWeekly(reqs),
     recent, failedSends,
   });
 });
@@ -612,13 +641,61 @@ router.get('/customers/:id', auth, async (req, res) => {
   });
 });
 
-async function createCustomerAndSchedule(business, name, phone) {
+/** Unapproved businesses can explore the app but not message real customers yet. */
+function sendingBlockedReason(business) {
+  if (business.isDemo) return null;
+  if (business.approvalStatus === 'rejected') return 'Your account was not approved. Contact Revsy support.';
+  if (business.approvalStatus !== 'approved') return 'Your account is awaiting approval — you can send review requests once it is approved.';
+  return null;
+}
+
+/**
+ * Look for an existing customer of this business with the same number.
+ * Returns { optedOut, recent } so callers can avoid spamming or messaging people who said STOP.
+ */
+async function checkExistingPhone(businessId, normalizedPhone) {
   const db = getDb();
+  const tail = phoneTail(normalizedPhone);
+  const { data } = await db.from('customers').select('id, name, phone, wa_step, last_request_at, created_at')
+    .eq('business_id', businessId).like('phone', `%${tail.slice(-4)}`).limit(500);
+  const same = (data || []).filter((c) => phoneTail(c.phone) === tail);
+  const optedOut = same.find((c) => c.wa_step === 'opted_out') || null;
+  const cutoff = Date.now() - RESEND_COOLDOWN_DAYS * 86400000;
+  const recent = same.find((c) => new Date(c.last_request_at || c.created_at).getTime() > cutoff) || null;
+  return { optedOut, recent };
+}
+
+/**
+ * Validate + create a customer and schedule their WhatsApp. Returns { customer } or { error, code, status }.
+ * `force` skips the cooldown check (never the opt-out check).
+ */
+async function createCustomerAndSchedule(business, rawName, rawPhone, { force = false } = {}) {
+  const db = getDb();
+  const name = sanitizeShortText(rawName, 120);
+  if (!name) return { error: 'Name is required', code: 'invalid_name', status: 400 };
+  const phone = normalizePhone(rawPhone);
+  if (!phone) return { error: `"${sanitizeShortText(rawPhone, 30)}" is not a valid mobile number`, code: 'invalid_phone', status: 400 };
+
+  const existing = await checkExistingPhone(business.id, phone);
+  if (existing.optedOut) {
+    return { error: `${phone} replied STOP earlier and can't be messaged again`, code: 'opted_out', status: 409 };
+  }
+  if (existing.recent && !force) {
+    return {
+      error: `${existing.recent.name} (${phone}) was already contacted in the last ${RESEND_COOLDOWN_DAYS} days`,
+      code: 'duplicate_recent',
+      status: 409,
+      existingCustomerId: existing.recent.id,
+    };
+  }
+
   const customerId = newId('cust');
   const requestId = newId('req');
-  const customerRow = { id: customerId, business_id: business.id, name, phone, custom_message: '', stage: 'to_send', sentiment: null, complaint: '', created_at: new Date().toISOString(), last_request_at: null, last_request_status: null, wa_step: 'awaiting_sentiment', wa_history: [] };
-  const requestRow = { id: requestId, business_id: business.id, customer_id: customerId, customer_name: name, phone, message: '', status: 'Scheduled', created_at: new Date().toISOString(), sent_at: null, opened_at: null, reviewed_at: null };
-  await db.from('customers').insert(customerRow);
+  const now = new Date().toISOString();
+  const customerRow = { id: customerId, business_id: business.id, name, phone, custom_message: '', stage: 'to_send', sentiment: null, complaint: '', created_at: now, last_request_at: null, last_request_status: 'Scheduled', wa_step: 'awaiting_sentiment', wa_history: [] };
+  const requestRow = { id: requestId, business_id: business.id, customer_id: customerId, customer_name: name, phone, message: '', status: 'Scheduled', created_at: now, sent_at: null, opened_at: null, reviewed_at: null };
+  const { error: custErr } = await db.from('customers').insert(customerRow);
+  if (custErr) return { error: 'Could not save customer', code: 'db_error', status: 500 };
   await db.from('requests').insert(requestRow);
   const customer = mapCustomer(customerRow);
   await enqueueCustomerSend(business, customer);
@@ -626,25 +703,41 @@ async function createCustomerAndSchedule(business, name, phone) {
 }
 
 router.post('/customers', auth, async (req, res) => {
-  const { name, phone } = req.body || {};
+  const { name, phone, force } = req.body || {};
   if (!name || !phone) return res.status(400).json({ error: 'Name and phone are required' });
-  const { customer } = await createCustomerAndSchedule(req.business, name.trim(), phone.trim());
+  const blocked = sendingBlockedReason(req.business);
+  if (blocked) return res.status(403).json({ error: blocked, code: 'not_approved' });
+  const result = await createCustomerAndSchedule(req.business, name, phone, { force: force === true });
+  if (result.error) {
+    return res.status(result.status).json({ error: result.error, code: result.code, existingCustomerId: result.existingCustomerId });
+  }
   processDueSends().catch(() => {});
-  res.json({ customer });
+  res.json({ customer: result.customer });
 });
 
 router.post('/customers/import', auth, async (req, res) => {
   const rows = Array.isArray(req.body?.customers) ? req.body.customers : [];
+  const blocked = sendingBlockedReason(req.business);
+  if (blocked) return res.status(403).json({ error: blocked, code: 'not_approved' });
+  if (rows.length > MAX_IMPORT_ROWS) {
+    return res.status(400).json({ error: `Import at most ${MAX_IMPORT_ROWS} rows at a time` });
+  }
   const added = [];
   const skipped = [];
+  const seen = new Set();
   for (const row of rows) {
-    const name = String(row.name || '').trim();
-    const phone = String(row.phone || '').trim();
-    if (!name || !phone) { skipped.push(row); continue; }
-    const { customer } = await createCustomerAndSchedule(req.business, name, phone);
-    added.push(customer);
+    const name = String(row?.name || '').trim();
+    const phone = String(row?.phone || '').trim();
+    if (!name || !phone) { skipped.push({ name, phone, reason: 'Missing name or phone' }); continue; }
+    const tail = phoneTail(normalizePhone(phone) || phone);
+    if (seen.has(tail)) { skipped.push({ name, phone, reason: 'Duplicate in this file' }); continue; }
+    seen.add(tail);
+    const result = await createCustomerAndSchedule(req.business, name, phone);
+    if (result.error) skipped.push({ name, phone, reason: result.error });
+    else added.push(result.customer);
   }
-  res.json({ added: added.length, skipped: skipped.length, customers: added });
+  processDueSends().catch(() => {});
+  res.json({ added: added.length, skipped: skipped.length, skippedRows: skipped.slice(0, 100), customers: added });
 });
 
 router.post('/customers/:id/send', auth, async (req, res) => {
@@ -652,6 +745,9 @@ router.post('/customers/:id/send', auth, async (req, res) => {
   const { data: custData } = await db.from('customers').select('*').eq('id', req.params.id).eq('business_id', req.business.id).single();
   if (!custData) return res.status(404).json({ error: 'Customer not found' });
   const customer = mapCustomer(custData);
+  const blocked = sendingBlockedReason(req.business);
+  if (blocked) return res.status(403).json({ error: blocked, code: 'not_approved' });
+  if (customer.waStep === 'opted_out') return res.status(409).json({ error: `${customer.name} replied STOP and can't be messaged`, code: 'opted_out' });
   let { data: reqData } = await db.from('requests').select('*').eq('customer_id', customer.id).eq('status', 'Scheduled').single();
   if (!reqData) {
     const newRow = { id: newId('req'), business_id: req.business.id, customer_id: customer.id, customer_name: customer.name, phone: customer.phone, message: '', status: 'Scheduled', created_at: new Date().toISOString(), sent_at: null, opened_at: null, reviewed_at: null };
@@ -754,6 +850,7 @@ router.post('/customers/:id/reset', auth, async (req, res) => {
   const { data: custData } = await db.from('customers').select('*').eq('id', req.params.id).eq('business_id', req.business.id).single();
   if (!custData) return res.status(404).json({ error: 'Customer not found' });
   const customer = mapCustomer(custData);
+  if (customer.waStep === 'opted_out') return res.status(409).json({ error: `${customer.name} opted out — their history is kept and they won't be messaged`, code: 'opted_out' });
   await db.from('customers').update({ stage: 'to_send', sentiment: null, complaint: '', wa_step: 'idle', wa_history: [], wa_delivery_status: null }).eq('id', customer.id);
   await db.from('feedback').delete().eq('customer_id', customer.id);
   await db.from('reviews').delete().eq('customer_id', customer.id);
@@ -771,8 +868,12 @@ router.put('/customers/:id', auth, async (req, res) => {
   const { name, phone, customMessage } = req.body || {};
   const updates = {};
   if (typeof name === 'string' && name.trim()) updates.name = name.trim();
-  if (typeof phone === 'string' && phone.trim()) updates.phone = phone.trim();
-  if (typeof customMessage === 'string') updates.custom_message = customMessage;
+  if (typeof phone === 'string' && phone.trim()) {
+    const normalized = normalizePhone(phone);
+    if (!normalized) return res.status(400).json({ error: 'Enter a valid mobile number' });
+    updates.phone = normalized;
+  }
+  if (typeof customMessage === 'string') updates.custom_message = customMessage.slice(0, 1000);
   if (Object.keys(updates).length > 0) await db.from('customers').update(updates).eq('id', customer.id);
   const updated = { ...customer, ...updates };
   res.json({ customer: { id: updated.id, name: updated.name, phone: updated.phone, customMessage: updated.customMessage || updated.custom_message || '', hasCustomMessage: !!(updated.customMessage || updated.custom_message), stage: updated.stage, sentiment: updated.sentiment } });
@@ -1070,7 +1171,9 @@ router.get('/pending-sends/failed', auth, async (req, res) => {
 });
 
 router.post('/pending-sends/:id/retry', auth, async (req, res) => {
-  const row = await retrySend(req.params.id);
+  const blocked = sendingBlockedReason(req.business);
+  if (blocked) return res.status(403).json({ error: blocked, code: 'not_approved' });
+  const row = await retrySend(req.params.id, req.business.id);
   if (!row) return res.status(404).json({ error: 'Pending send not found' });
   res.json({ ok: true, status: row.status });
 });
@@ -1323,33 +1426,40 @@ router.post('/onboarding/whatsapp', auth, async (req, res) => {
   res.json({ ok: true, whatsappConnected: true, approvalStatus: updated.approvalStatus });
 });
 
-router.get('/auth/google', async (req, res) => {
-  // Allow token via query ?token= for browser redirects where header isn't sent, fallback to header
-  let businessId = null;
-  const qToken = req.query.token;
-  const header = req.headers.authorization || '';
-  const hToken = header.startsWith('Bearer ') ? header.slice(7) : '';
-  const token = qToken || hToken;
-  if (token) {
-    const db = getDb();
-    const { data: sess } = await db.from('sessions').select('*').eq('token', token).single();
-    if (sess) businessId = sess.business_id;
-  }
-  if (!businessId && req.business) businessId = req.business.id;
-  if (!businessId) return res.status(401).json({ error: 'Unauthorized — login first' });
+function googleConnectUrl(req, businessId) {
   const clientId = googleClientId();
   const redirectUri = resolveGoogleRedirectUri(req);
-  if (!clientId || !redirectUri) {
-    return res.status(500).json({ error: 'Google OAuth not configured. Set GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI env vars.' });
-  }
-  const url = buildGoogleAuthUrl({
+  if (!clientId || !redirectUri) return null;
+  return buildGoogleAuthUrl({
     clientId,
     redirectUri,
-    state: String(businessId),
+    // Signed + time-limited, so the callback can trust which business to attach Google to.
+    state: signOAuthState({ mode: 'connect', businessId: String(businessId), ts: Date.now() }),
     scopes: GOOGLE_BUSINESS_SCOPES,
     prompt: 'consent',
     accessType: 'offline',
   });
+}
+
+// Preferred: the SPA asks for the URL with its Bearer token, then redirects (no token in URLs/logs).
+router.post('/auth/google/connect-url', auth, (req, res) => {
+  const url = googleConnectUrl(req, req.business.id);
+  if (!url) return res.status(500).json({ error: 'Google OAuth not configured. Set GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI env vars.' });
+  res.json({ url });
+});
+
+// Legacy redirect form (?token=) kept for older clients.
+router.get('/auth/google', async (req, res) => {
+  const header = req.headers.authorization || '';
+  const token = String(req.query.token || '') || (header.startsWith('Bearer ') ? header.slice(7) : '');
+  let businessId = null;
+  if (token) {
+    const { data: sess } = await getDb().from('sessions').select('*').eq('token', token).maybeSingle();
+    if (sess) businessId = sess.business_id;
+  }
+  if (!businessId) return res.status(401).json({ error: 'Unauthorized — login first' });
+  const url = googleConnectUrl(req, businessId);
+  if (!url) return res.status(500).json({ error: 'Google OAuth not configured. Set GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI env vars.' });
   res.redirect(url);
 });
 
@@ -1366,8 +1476,11 @@ router.get('/auth/google/callback', async (req, res) => {
   const { code, state } = req.query;
   if (!code || !state) return res.status(400).send('Missing code or state');
   try {
-    const tokenData = await exchangeGoogleAuthCode(req, code);
     const stateData = verifyOAuthState(state);
+    if (!stateData) {
+      return res.redirect(`${frontendBase}/auth/callback?error=${encodeURIComponent('Google sign-in link expired. Please try again.')}`);
+    }
+    const tokenData = await exchangeGoogleAuthCode(req, code);
 
     if (stateData?.mode === 'signup' || stateData?.mode === 'login') {
       let accountEmail = null;
@@ -1399,11 +1512,10 @@ router.get('/auth/google/callback', async (req, res) => {
       return res.redirect(`${frontendBase}/auth/callback?token=${encodeURIComponent(sessionToken)}&google=signin&next=${encodeURIComponent(dest)}`);
     }
 
-    const clientId = googleClientId();
-    const redirectUri = resolveGoogleRedirectUri(req);
-    if (!clientId || !redirectUri) return res.status(500).send('Google OAuth not configured');
-
-    const businessId = String(state);
+    if (stateData?.mode !== 'connect' || !stateData.businessId) {
+      return res.redirect(`${frontendBase}/auth/callback?error=${encodeURIComponent('Google connection link expired. Please try again.')}`);
+    }
+    const businessId = String(stateData.businessId);
     await applyGoogleBusinessTokens(businessId, tokenData);
 
     const biz = await getBusiness(businessId);
@@ -1472,12 +1584,16 @@ router.post('/admin/businesses', adminAuth, async (req, res) => {
   const db = getDb();
   const { name, ownerEmail, password, googleReviewLink, category } = req.body || {};
   if (!name || !ownerEmail || !password) return res.status(400).json({ error: 'name, ownerEmail and password are required' });
-  const { data: existing } = await db.from('businesses').select('*').eq('owner_email', ownerEmail).single();
+  const em = String(ownerEmail).trim().toLowerCase();
+  const pwErr = validatePassword(password);
+  if (pwErr) return res.status(400).json({ error: pwErr });
+  const { data: existing } = await db.from('businesses').select('id').eq('owner_email', em).maybeSingle();
   if (existing) return res.status(409).json({ error: 'A business with that owner email already exists' });
+  const adminTemplates = defaultMessageTemplates(normalizeCategory(category));
   const business = {
-    id: newId('biz'), name: String(name).trim(), owner_email: String(ownerEmail).trim(), password: hashPassword(password), is_demo: false,
+    id: newId('biz'), name: sanitizeShortText(name, 120), owner_email: em, password: hashPassword(password), is_demo: false,
     google_review_link: googleReviewLink ? String(googleReviewLink).trim() : '', feedback_link: '', address: '', phone: '', description: '',
-    message_template: defaultTemplateFor(normalizeCategory(category)), delay_seconds: 7200, demo_mode: false, subscription_status: 'trial', created_at: new Date().toISOString(),
+    message_template: adminTemplates.single, message_templates: adminTemplates, delay_seconds: 7200, demo_mode: false, subscription_status: 'trial', created_at: new Date().toISOString(),
     reviews_received: 0, place_id: '', whatsapp_bsp: '', whatsapp_api_key: '', whatsapp_phone_number_id: '', whatsapp_status: 'not_connected',
     google_access_token: null, google_refresh_token: null, google_token_expires_at: null, google_connected: false, google_account_email: null, onboarding_completed: false,
     category: normalizeCategory(category), category_set: ['gym', 'restaurant'].includes(String(category || '').toLowerCase()),
@@ -1555,6 +1671,66 @@ router.post('/admin/businesses/:id/reject', adminAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
+// --- Public QR review page (no login) ---
+// Owners print a QR code linking to /r/:businessId. Customers rate their visit; everyone can reach
+// the Google review link (Google forbids hiding it from unhappy customers), and unhappy customers
+// can also send private feedback straight to the owner.
+async function getPublicBusiness(id) {
+  const biz = await getBusiness(String(id || '').slice(0, 80));
+  if (!biz) return null;
+  if (!biz.isDemo && biz.approvalStatus !== 'approved') return null;
+  return biz;
+}
+
+router.get('/public/b/:id', async (req, res) => {
+  const biz = await getPublicBusiness(req.params.id);
+  if (!biz) return res.status(404).json({ error: 'This review page is not available' });
+  res.set('Cache-Control', 'public, max-age=300');
+  res.json({
+    name: biz.name,
+    category: biz.category,
+    address: biz.address || '',
+    googleReviewLink: biz.googleReviewLink || '',
+  });
+});
+
+router.post('/public/b/:id/feedback', publicFeedbackRateLimiter, async (req, res) => {
+  const biz = await getPublicBusiness(req.params.id);
+  if (!biz) return res.status(404).json({ error: 'This review page is not available' });
+  const rating = Math.round(Number(req.body?.rating));
+  if (!(rating >= 1 && rating <= 5)) return res.status(400).json({ error: 'Choose a rating from 1 to 5' });
+  const text = sanitizeShortText(req.body?.text, 2000);
+  const name = sanitizeShortText(req.body?.name, 80) || 'QR visitor';
+  const rawPhone = sanitizeShortText(req.body?.phone, 30);
+  const phone = rawPhone ? (normalizePhone(rawPhone) || rawPhone) : '';
+  const db = getDb();
+  const now = new Date().toISOString();
+
+  if (rating >= 4 && !text) {
+    await recordActivity(biz.id, { type: 'qr_positive', customerName: name, phone, message: `${rating}★ via QR — sent to Google`, status: 'Positive' });
+    return res.json({ ok: true, googleReviewLink: biz.googleReviewLink || '' });
+  }
+
+  const type = rating >= 4 ? 'suggestion' : 'complaint';
+  const fbId = newId('fb_qr');
+  await db.from('feedback').insert({
+    id: fbId, business_id: biz.id, customer_id: null, customer_name: name, phone,
+    complaint: text || `${rating}★ rating (no comment)`, type, created_at: now, submitted_at: now,
+  });
+  await recordActivity(biz.id, {
+    type: type === 'complaint' ? 'complaint' : 'suggestion',
+    customerName: name, phone, message: `${rating}★ via QR: ${text || '(no comment)'}`,
+    status: type === 'complaint' ? 'Complaint' : 'Suggestion',
+  });
+  if (text) {
+    const reviewId = `rev_${fbId}`;
+    await db.from('reviews').insert({ id: reviewId, business_id: biz.id, customer_id: null, customer_name: name, rating, text, source: 'internal', created_at: now, is_read: false });
+    classifyOneReview(biz.id, { id: reviewId, rating, text, complaint: text, source: 'internal', kind: type })
+      .catch((e) => console.error('classify QR feedback failed (cron will retry):', e.message));
+  }
+  res.json({ ok: true, googleReviewLink: biz.googleReviewLink || '' });
+});
+
 // --- Public signup (replaces admin creates password) ---
 router.post('/signup', signupRateLimiter, async (req, res) => {
   const db = getDb();
@@ -1563,7 +1739,8 @@ router.post('/signup', signupRateLimiter, async (req, res) => {
   const pwErr = validatePassword(password);
   if (pwErr) return res.status(400).json({ error: pwErr });
   const em = String(email).trim().toLowerCase();
-  const { data: existingBiz } = await db.from('businesses').select('*').eq('owner_email', em).single();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) || em.length > 254) return res.status(400).json({ error: 'Enter a valid email address' });
+  const { data: existingBiz } = await db.from('businesses').select('*').eq('owner_email', em).maybeSingle();
   if (existingBiz) return res.status(409).json({ error: 'An account with that email already exists' });
   // check invited_emails
   const { data: invite } = await db.from('invited_emails').select('*').eq('email', em).eq('used', false).single();
@@ -1577,7 +1754,7 @@ router.post('/signup', signupRateLimiter, async (req, res) => {
   }
   const templates = defaultMessageTemplates('restaurant');
   const business = {
-    id: newId('biz'), name: businessName ? String(businessName).trim() : em.split('@')[0], owner_email: em, password: hashPassword(password), is_demo: false,
+    id: newId('biz'), name: sanitizeShortText(businessName, 120) || em.split('@')[0], owner_email: em, password: hashPassword(password), is_demo: false,
     google_review_link: '', feedback_link: '', address: '', phone: '', description: '',
     message_template: templates.gate, message_templates: templates, delay_seconds: 1800, demo_mode: false, subscription_status: 'trial', created_at: new Date().toISOString(),
     reviews_received: 0, place_id: '', whatsapp_bsp: '', whatsapp_api_key: '', whatsapp_phone_number_id: '', whatsapp_status: 'not_connected',

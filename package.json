@@ -15,7 +15,9 @@
     "screenshots:ux": "npm run build && node scripts/screenshots-ux.mjs",
     "start:local": "npm run build && node server/src/server.js",
     "test:local": "echo 'Run: npm install && npm run dev, then visit http://localhost:4000'",
-    "security:audit": "node scripts/security-audit.mjs"
+    "security:audit": "node scripts/security-audit.mjs",
+    "test": "node server/phone-unit.mjs && node server/sentiment-flow-unit.mjs && node server/ai-kind-unit.mjs && node server/flow-integration.mjs",
+    "dev:fake": "npm run build && node server/test/dev-fake-server.mjs"
   },
   "devDependencies": {
     "playwright": "^1.62.1"

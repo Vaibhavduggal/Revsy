@@ -13,6 +13,7 @@ export const authRateLimiter = jsonLimiter(15 * 60 * 1000, 30, 'Too many auth at
 export const signupRateLimiter = jsonLimiter(60 * 60 * 1000, 10, 'Too many sign-up attempts. Try again later.');
 export const webhookRateLimiter = jsonLimiter(60 * 1000, 120, 'Too many webhook requests.');
 export const apiRateLimiter = jsonLimiter(60 * 1000, 300, 'Too many requests. Slow down.');
+export const publicFeedbackRateLimiter = jsonLimiter(15 * 60 * 1000, 20, 'Too many submissions. Please try again later.');
 
 export function securityHeaders(req, res, next) {
   res.setHeader('X-Content-Type-Options', 'nosniff');

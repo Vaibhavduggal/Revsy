@@ -1,68 +1,85 @@
-# ReviewBot — Review Collection SaaS (Demo)
+# Revsy — more Google reviews for local businesses
 
-A local-first, full-stack demo of a review-collection SaaS, branded for **Smash Bros**, a
-smash-burger restaurant in Ludhiana, Punjab. It pitches the business of automatically
-collecting Google reviews by following up with customers over **simulated** WhatsApp.
+Revsy helps restaurants, gyms and other local businesses get more Google reviews and catch
+unhappy customers before they post publicly.
 
-> **Everything runs locally.** No API keys, no paid services, no real messages are ever sent.
-> Outgoing WhatsApp messages are rendered as a phone-frame mockup inside the UI.
+- **WhatsApp review requests.** Add a customer (or import a CSV from your billing software) and they
+  get a friendly WhatsApp with your Google review link after a delay you choose.
+- **Table QR code.** Print a poster for tables, the counter or the bill folder. Customers scan, rate their
+  visit and go to Google, and unhappy customers can also send the owner a private note. No WhatsApp costs.
+- **Private complaints inbox.** Complaints from WhatsApp replies and the QR page land in one place,
+  grouped by AI into recurring issues ("slow service", "cold food"…).
+- **Google review sync and auto-replies.** Connect Google Business Profile to pull in reviews, auto-thank
+  4★+ reviewers and acknowledge negative ones.
+- **Analytics.** Requests sent, reviews received, conversion, sentiment trend and day-of-week patterns.
+
+Built-in safety for the business's reputation:
+
+- Never messages customers between **9pm and 9am** (IST by default).
+- Won't message the same number twice within **30 days** (owner can override).
+- Customers who reply **STOP** are unsubscribed and can never be re-added.
+- Indian numbers are normalised automatically (`098765 43210` → `+919876543210`); invalid numbers are rejected.
+- Unhappy customers are always shown the Google link too. Google's policy prohibits "review gating".
 
 ## Stack
 
-- **Frontend:** React 18 + Vite + React Router
-- **Backend:** Node + Express + lowdb (JSON file storage, no external DB)
-- **Storage:** `server/data/db.json` (auto-seeded on first run)
+- **Frontend:** React 18 + Vite (`client/`)
+- **Backend:** Node + Express (`server/`), deployed as a Vercel serverless function (`api/index.js`)
+- **Database:** Supabase Postgres (`supabase/migrations/`)
+- **Integrations:** Meta WhatsApp Cloud API / AiSensy / SMSwala, Google Business Profile, Gemini or Groq for AI insights
 
-## Run it
+## Run locally
 
 ```bash
-npm install            # installs root deps + client + server deps via workspaces
-npm run dev            # starts API (4000) + client (5173) together
+npm install
+cp server/.env.example server/.env   # fill in Supabase keys at minimum
+npm run dev                          # API on :4000, client on :5173
 ```
 
-Open **http://localhost:5173**.
+To click through the UI without any external services (in-memory database, sample data):
 
-Demo login:
-- Email: `owner@business.com`
-- Password: `demo123`
+```bash
+npm run dev:fake   # http://localhost:4100 — open /r/biz_smash for the QR page
+```
 
-## Features
+## Tests
 
-1. **Landing page** (pre-login) — hero, feature highlights, pricing (₹999/month), CTAs.
-2. **Login** — single business account (structured for future multi-tenancy via `businessId`).
-3. **Dashboard** — requests sent, reviews received (+/− counter), conversion rate,
-   8-week bar chart, recent-10 table, WhatsApp activity feed, Quick-Add popup.
-4. **Customers** — add manually, import CSV, list with date added, "Send now" with
-   green checkmark, live WhatsApp phone-frame preview.
-5. **Simulated WhatsApp** — when a customer is added, a request is scheduled after the
-   configured delay (default 2h, or 10s in demo mode) and appears in the activity feed.
-6. **Settings** — business name, Google review link, editable message template, delay,
-   and a "demo mode: send in 10 seconds" toggle. Live message preview.
-7. **Admin** — business account table (subscription, requests sent, created date),
-   structured to list more businesses later.
+```bash
+npm test                 # unit tests + end-to-end route tests (no network or DB needed)
+npm run security:audit   # static security checks
+```
 
-## Seed data
+## Deploying (Vercel + Supabase)
 
-On first run the database is seeded with ~18 fake customers and ~42 historical review
-requests across the last 8 weeks, with a realistic mix of `Sent` / `Opened` / `Reviewed`
-statuses so the dashboard looks alive immediately.
+1. Apply every file in `supabase/migrations/` to your Supabase project, in order.
+2. Set the env vars from `server/.env.example` in Vercel. In production you must set `CRON_SECRET`,
+   `FRONTEND_URL`, and `WHATSAPP_APP_SECRET` and/or `WEBHOOK_SECRET`.
+3. **Send queue:** Vercel functions have no background worker, and Hobby-plan crons run once a day. The
+   `.github/workflows/process-sends.yml` workflow triggers the queue every 10 minutes; add the
+   `REVSY_URL` and `CRON_SECRET` repository secrets in GitHub to enable it.
+4. Webhook URLs for your WhatsApp provider:
+   - Meta Cloud API: `https://YOUR_DOMAIN/api/webhooks/whatsapp` (verify token = `WHATSAPP_WEBHOOK_VERIFY_TOKEN`)
+   - AiSensy / SMSwala: `https://YOUR_DOMAIN/api/webhooks/aisensy?secret=WEBHOOK_SECRET`
 
-## Resetting demo data
+See `docs/SECURITY.md` for the security model.
 
-Call `POST /api/reset-db` (authenticated) to regenerate the seed, or simply delete
-`server/data/db.json` and restart.
+## Onboarding a business
+
+1. The owner signs up (or you invite them in **Admin → Invites** when `SIGNUP_MODE=invite_only`).
+2. They complete their profile, connect Google Business Profile and their WhatsApp provider.
+3. You approve them in **Admin**. Until then they can explore, but can't message customers, and their QR page is offline.
 
 ## Project layout
 
 ```
-.
-├── package.json          # runs server + client together (workspaces)
-├── server/               # Express + lowdb API
-│   ├── src/db.js         # lowdb setup + seed
-│   ├── src/routes.js     # API routes + simulated send scheduler
-│   └── src/server.js
-└── client/               # React + Vite app
-    └── src/
-        ├── pages/        # Landing, Login, Dashboard, Customers, Settings, Admin
-        └── components/   # Topbar, Modal, PhoneMockup, Toggle, Icons
+api/                  Vercel entry point
+client/src/pages/     Landing, Dashboard, Customers, Reviews, Analytics, Settings, Admin, PublicReview (QR page)
+server/src/
+  routes.js           API routes
+  queue.js            WhatsApp send queue (quiet hours, atomic claim, retries)
+  inbound.js          Customer replies: feedback capture, STOP opt-out
+  whatsapp.js         Meta / AiSensy / SMSwala senders
+  phone.js            Phone normalisation, opt-out keywords, quiet hours
+  google.js, ai.js    Google Business Profile sync, AI clustering
+supabase/migrations/  Database schema
 ```

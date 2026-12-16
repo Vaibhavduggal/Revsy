@@ -1,0 +1,33 @@
+# Vercel's Hobby plan only runs crons once a day, and serverless functions have no background
+# poller, so scheduled WhatsApp review requests would otherwise wait for the next dashboard visit.
+# This pings the send queue every 10 minutes.
+#
+# Setup (GitHub → Settings → Secrets and variables → Actions):
+#   REVSY_URL    e.g. https://revsy-three.vercel.app   (no trailing slash)
+#   CRON_SECRET  same value as the CRON_SECRET env var on Vercel
+name: Process WhatsApp send queue
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Trigger /api/cron/sends
+        env:
+          REVSY_URL: ${{ secrets.REVSY_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$REVSY_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "REVSY_URL / CRON_SECRET secrets not set; skipping."
+            exit 0
+          fi
+          curl --fail-with-body -sS --max-time 60 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "$REVSY_URL/api/cron/sends" | head -c 500

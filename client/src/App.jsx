@@ -19,6 +19,7 @@ import Admin from './pages/Admin.jsx';
 import Onboarding from './pages/Onboarding.jsx';
 import AuthCallback from './pages/AuthCallback.jsx';
 import Demo from './pages/Demo.jsx';
+import PublicReview from './pages/PublicReview.jsx';
 import { markOnboardingIntent, onboardingEntryAllowed, clearOnboardingIntent } from './utils/onboardingIntent.js';
 
 function Protected({ children }) {
@@ -95,6 +96,7 @@ export default function App() {
       <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
       <Route path="/signup" element={<PublicOnly><Signup /></PublicOnly>} />
       <Route path="/demo" element={<Demo />} />
+      <Route path="/r/:id" element={<PublicReview />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/onboarding" element={<OnboardingGate><Onboarding /></OnboardingGate>} />
       <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />

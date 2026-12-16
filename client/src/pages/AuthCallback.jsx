@@ -77,7 +77,8 @@ export default function AuthCallback() {
         setToken(data.token);
 
         if (data.startGbpOAuth) {
-          window.location.href = `/api/auth/google?token=${encodeURIComponent(data.token)}`;
+          const { url } = await api.googleConnectUrl();
+          window.location.href = url;
           return;
         }
 

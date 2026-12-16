@@ -360,6 +360,11 @@ async function seedBurnGymReviews(businessId) {
   }
 }
 
+/** Test hook: inject a stand-in client (see server/flow-integration.mjs). */
+export function __setDbForTests(client) {
+  supabase = client;
+}
+
 export function getDb() {
   if (!supabase) throw new Error('Database not initialised');
   return supabase;

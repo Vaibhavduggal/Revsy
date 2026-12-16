@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Reveal } from 'cube-motion/react';
 import { Link } from 'react-router-dom';
-import { api } from '../api.js';
+import { api, addCustomerConfirming } from '../api.js';
 import { useAuth } from '../auth-context.jsx';
 import { Icon } from '../components/Icons.jsx';
 import { useToast } from '../components/useToast.jsx';
@@ -26,7 +26,8 @@ function QuickAdd({ onAdded, copy, initialOpen = false, onClose }) {
     if (!name.trim() || !phone.trim()) return;
     setBusy(true);
     try {
-      await api.addCustomer(name.trim(), phone.trim());
+      const added = await addCustomerConfirming(name.trim(), phone.trim());
+      if (!added) return;
       show(`Added ${name.trim()} — review request scheduled`);
       setName('');
       setPhone('');

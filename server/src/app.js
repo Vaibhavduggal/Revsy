@@ -22,7 +22,8 @@ export async function getApp() {
   }
   app.use(securityHeaders);
   app.use(cors(buildCorsOptions()));
-  app.use(express.json({ limit: '1mb' }));
+  // Keep the raw body so webhook signatures (Meta X-Hub-Signature-256) can be verified.
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
   app.use(express.urlencoded({ extended: true, limit: '64kb' }));
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
   app.use('/api', apiRateLimiter, router);

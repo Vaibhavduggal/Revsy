@@ -9,6 +9,9 @@ import {
   resolveMessageTemplates,
 } from './categoryCopy.js';
 import { detectSentimentReply, isNoComplaintReply, phoneTail, shouldAdvanceDelivery } from './sentimentFlow.js';
+import { isOptOutReply } from './phone.js';
+
+const OPT_OUT_CONFIRMATION = 'You have been unsubscribed and will not receive more messages from us. Thank you!';
 
 function newId(prefix) {
   return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -114,32 +117,75 @@ async function markOpened(customer) {
   }
 }
 
-export async function applyDeliveryStatus(phone, status) {
-  const customer = await findCustomerForInbound(phone);
+export async function applyDeliveryStatus(phone, status, { businessIds } = {}) {
+  const customer = await findCustomerForInbound(phone, { businessIds });
   if (!customer) return null;
   if (!shouldAdvanceDelivery(customer.waDeliveryStatus, status)) return { ok: true, skipped: true, customerId: customer.id };
   await persistCustomer(customer.id, { wa_delivery_status: status });
   return { ok: true, customerId: customer.id, status };
 }
 
-export async function findCustomerForInbound(phone) {
+function pickBestMatch(matches) {
+  if (!matches.length) return null;
+  const ts = (c) => new Date(c.lastRequestAt || c.createdAt || 0).getTime();
+  const sorted = [...matches].sort((a, b) => ts(b) - ts(a));
+  // Prefer a customer mid-conversation; otherwise the one messaged most recently.
+  return sorted.find((c) => c.waStep && !['idle', 'done', 'opted_out'].includes(c.waStep)) || sorted[0];
+}
+
+/**
+ * Match an inbound WhatsApp number to a customer.
+ * - Scoped to `businessIds` when the webhook tells us which business number received it
+ *   (Meta Cloud: metadata.phone_number_id), so a customer of two businesses is never mixed up.
+ * - Otherwise picks the customer most recently messaged, which is the business they are replying to.
+ */
+export async function findCustomerForInbound(phone, { businessIds } = {}) {
   const db = getDb();
   const tail = phoneTail(phone);
   if (!tail) return null;
-  const { data } = await db.from('customers').select('*').order('created_at', { ascending: false }).limit(400);
-  const matches = (data || [])
-    .map(mapCustomer)
-    .filter((c) => phoneTail(c.phone) === tail);
-  if (!matches.length) return null;
-  const active = matches.find((c) => c.waStep && c.waStep !== 'idle' && c.waStep !== 'done');
-  return active || matches[0];
+  const scope = (q) => (Array.isArray(businessIds) && businessIds.length ? q.in('business_id', businessIds) : q);
+
+  // Fast path: numbers stored normalised (all new customers) end with the 10-digit tail.
+  const { data: direct } = await scope(db.from('customers').select('*').like('phone', `%${tail}`)).limit(50);
+  let matches = (direct || []).map(mapCustomer).filter((c) => phoneTail(c.phone) === tail);
+
+  if (!matches.length) {
+    // Legacy rows may contain spaces/dashes ("98765 43210"); scan recent conversations.
+    const { data } = await scope(db.from('customers').select('*'))
+      .order('last_request_at', { ascending: false, nullsFirst: false })
+      .limit(2000);
+    matches = (data || []).map(mapCustomer).filter((c) => phoneTail(c.phone) === tail);
+  }
+  return pickBestMatch(matches);
+}
+
+async function handleOptOut(business, customer, history, { skipSend }) {
+  const db = getDb();
+  history.push({ from: 'business', type: 'text', text: OPT_OUT_CONFIRMATION, at: new Date().toISOString() });
+  const { error } = await db.from('customers').update({ wa_step: 'opted_out', wa_history: history }).eq('id', customer.id);
+  if (error) {
+    // Migration 20261216120000 not applied yet: still stop the conversation.
+    console.error('[revsy] opt-out wa_step update failed — apply latest migration:', error.message);
+    await persistCustomer(customer.id, { wa_step: 'done' }, history);
+  }
+  await db.from('pending_sends').update({ status: 'cancelled', error: 'Customer opted out' })
+    .eq('customer_id', customer.id).eq('status', 'pending');
+  await recordActivity(business.id, {
+    type: 'opted_out',
+    customerName: customer.name,
+    phone: customer.phone,
+    message: 'Replied STOP — will not be messaged again',
+    status: 'Opted out',
+  });
+  if (!skipSend) await deliver(business, { phone: customer.phone, message: OPT_OUT_CONFIRMATION, customerName: customer.name });
+  return { step: 'opted_out', optedOut: true, replies: [OPT_OUT_CONFIRMATION], history };
 }
 
 async function handleSingleMessageInbound(business, customer, text, { skipSend, templates, history }) {
   const trimmed = String(text || '').trim();
   if (!trimmed) {
-    await persistCustomer(customer.id, { wa_step: 'awaiting_single_reply', stage: 'opened' }, history);
-    return { step: 'awaiting_single_reply', replies: [], history };
+    await persistCustomer(customer.id, { stage: 'opened' }, history);
+    return { step: customer.waStep, replies: [], history };
   }
 
   const sentiment = detectSentimentReply(trimmed);
@@ -192,13 +238,23 @@ export async function handleCustomerInbound(business, customer, text, { skipSend
   const history = historyOf(customer);
   history.push({ from: 'customer', type: 'text', text, at: new Date().toISOString() });
 
+  if (customer.waStep === 'opted_out') {
+    await persistCustomer(customer.id, {}, history);
+    return { step: 'opted_out', ignored: true, replies: [], history };
+  }
+  if (isOptOutReply(text)) {
+    return handleOptOut(business, customer, history, { skipSend });
+  }
+
   const flowMode = business.messageFlowMode || 'single';
   let step = customer.waStep || 'idle';
   if (flowMode === 'single') {
-    if (step === 'idle' && (customer.stage === 'sent' || customer.stage === 'opened' || customer.stage === 'to_send')) {
+    // In single-message mode the first message already contains the review link, so any reply
+    // (including from customers created as 'awaiting_sentiment') is free-text feedback.
+    if (step === 'idle' || step === 'awaiting_sentiment') {
       step = 'awaiting_single_reply';
     }
-    if (step === 'awaiting_single_reply' || step === 'idle' || step === 'done') {
+    if (step === 'awaiting_single_reply' || step === 'done') {
       if (step === 'done') {
         await persistCustomer(customer.id, {}, history);
         return { step: 'done', ignored: true, replies: [], history };
@@ -339,8 +395,8 @@ export async function handleCustomerInbound(business, customer, text, { skipSend
   return { step, ignored: true, replies, history, copy };
 }
 
-export async function handleInboundText(phone, text) {
-  const customer = await findCustomerForInbound(phone);
+export async function handleInboundText(phone, text, { businessIds } = {}) {
+  const customer = await findCustomerForInbound(phone, { businessIds });
   if (!customer) return { ok: false, error: 'No matching member/customer' };
   const business = await getBusiness(customer.businessId);
   if (!business) return { ok: false, error: 'Business not found' };

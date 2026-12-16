@@ -13,6 +13,8 @@
 | `FRONTEND_URL` | Production origin for CORS (e.g. `https://revsy-three.vercel.app`) |
 | `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | **Required in production** for Meta webhook verification |
 | `INBOUND_WEBHOOK_SECRET` | Required in production for `POST /api/webhooks/inbound` |
+| `WHATSAPP_APP_SECRET` | Meta app secret — verifies `X-Hub-Signature-256` on `/api/webhooks/whatsapp` |
+| `WEBHOOK_SECRET` | Shared secret for AiSensy/SMSwala webhooks: append `?secret=…` to the webhook URL |
 | `SIGNUP_MODE` | `invite_only` (default in prod) or `open` |
 
 Copy `server/.env.example` → `server/.env` locally. **Never commit `.env`.**
@@ -30,6 +32,12 @@ If keys ever appeared in chat, logs, or screenshots: **rotate** Google OAuth sec
 - `POST /api/reset-db` disabled in production
 - Password minimum length (10) on email signup
 - Supabase RLS on `review_reply_audit`
+- WhatsApp webhooks verify the Meta signature / shared secret when configured (open with a warning otherwise — configure them!)
+- Inbound replies are matched to the business whose WhatsApp number received them (no cross-business mix-ups)
+- Google Business connect uses a signed, expiring OAuth `state`; session tokens never appear in URLs
+- Pending-send retries are scoped to the owner's business
+- Send queue claims each message atomically, so overlapping cron/dashboard runs can't double-send
+- Customers who reply STOP are never messaged again; repeat messages to the same number are blocked for 30 days
 
 ## Checks to run
 

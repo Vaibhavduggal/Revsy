@@ -7,6 +7,7 @@ import { PhoneMockup } from '../components/PhoneMockup.jsx';
 import { useToast } from '../components/useToast.jsx';
 import { getCopy } from '../utils/categoryCopy.js';
 import { renderTemplate } from '../utils/presets.js';
+import { ReviewQrCard } from '../components/ReviewQrCard.jsx';
 
 const TEMPLATE_VARS = '{{customer_name}}, {{business_name}}, {{visit_verb}}, {{google_review_link}}';
 
@@ -311,6 +312,14 @@ export default function Settings() {
             Effective send delay: {form.demoMode ? '10 seconds' : Number(form.delaySeconds) === 0 ? 'immediate' : `${Math.round(Number(form.delaySeconds) / 60)} min (${form.delaySeconds}s)`}
           </div>
         </div>
+      </div>
+      <div style={{ marginTop: 18 }}>
+        <ReviewQrCard
+          businessId={business?.id}
+          businessName={form.businessName || business?.name}
+          approved={!!business?.isDemo || business?.approvalStatus === 'approved'}
+          show={show}
+        />
       </div>
       {node}
     </div>

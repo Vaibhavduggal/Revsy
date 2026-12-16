@@ -67,6 +67,14 @@ if (isProductionEnv() && !process.env.FRONTEND_URL) {
   add('high', 'FRONTEND_URL unset in production — CORS may block or misconfigure');
 }
 
+if (isProductionEnv() && !process.env.WHATSAPP_APP_SECRET && !process.env.WEBHOOK_SECRET && !process.env.AISENSY_WEBHOOK_SECRET) {
+  add('high', 'WhatsApp webhooks unauthenticated — set WHATSAPP_APP_SECRET (Meta) and/or WEBHOOK_SECRET (AiSensy/SMSwala)');
+}
+
+if (fs.existsSync(path.join(root, 'server', 'SUPABASE_'))) {
+  add('high', 'server/SUPABASE_ (local environment dump) is present — delete it');
+}
+
 function isProductionEnv() {
   return process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
 }

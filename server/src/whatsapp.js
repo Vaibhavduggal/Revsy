@@ -1,11 +1,9 @@
+import { normalizePhone } from './phone.js';
+
 function digitsPhone(phone) {
-  const raw = String(phone || '').trim();
-  const plus = raw.startsWith('+');
-  const digits = raw.replace(/\D/g, '');
-  if (!digits) throw new Error('Invalid phone number');
-  if (plus) return digits;
-  if (digits.length === 10) return `91${digits}`;
-  return digits;
+  const normalized = normalizePhone(phone);
+  if (!normalized) throw new Error(`Invalid phone number: ${String(phone || '').slice(0, 20)}`);
+  return normalized.slice(1);
 }
 
 async function postJson(url, body, headers = {}) {

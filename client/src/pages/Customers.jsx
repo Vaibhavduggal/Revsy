@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { api } from '../api.js';
+import { api, addCustomerConfirming } from '../api.js';
 import { useAuth } from '../auth-context.jsx';
 import { useShell } from '../components/ShellContext.jsx';
 import { Icon } from '../components/Icons.jsx';
@@ -107,8 +107,10 @@ function CustomerDrawer({ customer, business, onClose, onChanged, copy: copyProp
     } catch (e) { show(e.message); } finally { setBusy(false); }
   };
 
-  const next = NEXT_ACTION[stage];
-  const canSentiment = waStep === 'awaiting_sentiment' || stage === 'opened' || stage === 'sent';
+  const simulated = !!(business?.isDemo || business?.demoMode);
+  const optedOut = waStep === 'opted_out';
+  const next = optedOut ? null : NEXT_ACTION[stage];
+  const canSentiment = simulated && !optedOut && (waStep === 'awaiting_sentiment' || stage === 'opened' || stage === 'sent');
   const awaitingHappy = waStep === 'awaiting_happy_detail';
   const awaitingComplaint = waStep === 'awaiting_complaint';
 
@@ -130,8 +132,8 @@ function CustomerDrawer({ customer, business, onClose, onChanged, copy: copyProp
 
             <div className="drawer-section">
               <div className="flex between" style={{ marginBottom: 8 }}>
-                <h3 style={{ margin: 0 }}>Simulated conversation</h3>
-                <span className="pill demo"><Icon.play width={12} height={12} /> demo mode</span>
+                <h3 style={{ margin: 0 }}>{simulated ? 'Simulated conversation' : 'WhatsApp conversation'}</h3>
+                {simulated && <span className="pill demo"><Icon.play width={12} height={12} /> demo mode</span>}
               </div>
               <WhatsAppConversation
                 conversation={detail.conversation}
@@ -153,13 +155,14 @@ function CustomerDrawer({ customer, business, onClose, onChanged, copy: copyProp
                   <button className="btn warn" disabled={busy} onClick={() => run(() => api.replyCustomer(customer.id, 'negative'), '😞 Not great — asked what went wrong')}>Simulate 😞</button>
                 </div>
               )}
-              {awaitingHappy && (
+              {optedOut && <div className="csv-hint" style={{ color: 'var(--warn)' }}>Replied STOP — Revsy will never message this number again.</div>}
+              {simulated && awaitingHappy && (
                 <div className="flex wrap" style={{ gap: 8, width: '100%' }}>
                   <textarea className="textarea" rows={2} placeholder="Suggestion, or “nothing, you're awesome”" value={feedbackText} onChange={(e) => setFeedbackText(e.target.value)} />
                   <button className="btn" disabled={busy} onClick={() => run(() => api.inboundCustomer(customer.id, feedbackText || "nothing, you're awesome"), 'Happy follow-up sent')}>Send reply</button>
                 </div>
               )}
-              {awaitingComplaint && (
+              {simulated && awaitingComplaint && (
                 <div className="flex wrap" style={{ gap: 8, width: '100%' }}>
                   <textarea className="textarea" rows={2} placeholder={`What went wrong — private to the owner`} value={feedbackText} onChange={(e) => setFeedbackText(e.target.value)} />
                   <button className="btn warn" disabled={busy} onClick={() => run(() => api.inboundCustomer(customer.id, feedbackText || 'The session was poorly run.'), 'Private complaint saved')}>Send complaint</button>
@@ -173,7 +176,7 @@ function CustomerDrawer({ customer, business, onClose, onChanged, copy: copyProp
 
             <div className="drawer-section flex wrap" style={{ gap: 8 }}>
               <button className="btn ghost sm" onClick={() => setCustomizing(true)}><Icon.settings width={14} height={14} /> Customize message</button>
-              <button className="btn ghost sm" onClick={() => run(() => api.resetCustomer(customer.id), 'Reset to To Send')}>Reset pipeline</button>
+              {!optedOut && <button className="btn ghost sm" onClick={() => run(() => api.resetCustomer(customer.id), 'Reset to To Send')}>Reset pipeline</button>}
             </div>
           </>
         )}
@@ -230,6 +233,7 @@ function CustomerCard({ c, onOpen }) {
       <div className="card-foot">
         <span className={`badge ${stage}`}>{stageLabel(stage)}</span>
         {c.hasCustomMessage && <span className="badge reviewed sm">Custom msg</span>}
+        {c.waStep === 'opted_out' && <span className="badge negative sm">Opted out</span>}
         <WaTicks status={c.waDeliveryStatus} />
       </div>
     </button>
@@ -248,6 +252,12 @@ export default function Customers() {
   const [csvText, setCsvText] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [customizing, setCustomizing] = useState(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addName, setAddName] = useState('');
+  const [addPhone, setAddPhone] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState(null);
   const load = useCallback(async () => {
     try {
       const r = await api.customers();
@@ -277,11 +287,36 @@ export default function Customers() {
   const doImport = async () => {
     const rows = parseCsv(csvText);
     if (rows.length === 0) { show('No valid rows found (need name, phone).'); return; }
+    setImporting(true);
     try {
       const r = await api.importCustomers(rows);
       show(`Imported ${r.added} ${copy.personPlural}${r.skipped ? `, skipped ${r.skipped}` : ''}`);
-      setCsvText(''); setImportOpen(false); load();
-    } catch (e) { show(e.message); }
+      load();
+      if (r.skipped) { setImportResult(r); } else { setCsvText(''); setImportOpen(false); }
+    } catch (e) { show(e.message); } finally { setImporting(false); }
+  };
+
+  const onCsvFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) { show('File too large (max 2 MB)'); return; }
+    const reader = new FileReader();
+    reader.onload = () => { setCsvText(String(reader.result || '')); setImportResult(null); };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const doAdd = async (e) => {
+    e.preventDefault();
+    if (!addName.trim() || !addPhone.trim()) return;
+    setAdding(true);
+    try {
+      const r = await addCustomerConfirming(addName.trim(), addPhone.trim());
+      if (r) {
+        show(`Added ${addName.trim()} — review request scheduled`);
+        setAddName(''); setAddPhone(''); setAddOpen(false); load();
+      }
+    } catch (err) { show(err.message); } finally { setAdding(false); }
   };
 
   const downloadSample = () => {
@@ -308,7 +343,8 @@ export default function Customers() {
           ) : (
             <button className="btn ghost sm active" onClick={() => {}}>Filtered: {sentiment}</button>
           )}
-          <button className="btn secondary" onClick={() => setImportOpen(true)}><Icon.upload width={16} height={16} /> Import CSV</button>
+          <button className="btn secondary" onClick={() => { setImportResult(null); setImportOpen(true); }}><Icon.upload width={16} height={16} /> Import CSV</button>
+          <button className="btn" onClick={() => setAddOpen(true)}><Icon.plus width={16} height={16} /> {copy.addPerson}</button>
         </div>
       </div>
 
@@ -330,7 +366,7 @@ export default function Customers() {
                   {items.length === 0 ? (
                     <div className="col-empty">—</div>
                   ) : (
-                    items.map((c) => <CustomerCard key={c.id} c={c} onOpen={setOpenId} />)
+                    items.map((c) => <CustomerCard key={c.id} c={c} onOpen={(cust) => setOpenId(cust.id)} />)
                   )}
                 </div>
               </div>
@@ -342,14 +378,47 @@ export default function Customers() {
       {importOpen && (
         <Modal title={copy.importTitle} sub="Columns: name, phone. Header row optional." onClose={() => setImportOpen(false)}>
           <div className="field">
-            <label>Paste CSV</label>
+            <label>Upload a .csv file (e.g. exported from your billing software or Excel)</label>
+            <input className="input" type="file" accept=".csv,text/csv,text/plain" onChange={onCsvFile} />
+          </div>
+          <div className="field">
+            <label>…or paste CSV</label>
             <textarea className="textarea" value={csvText} onChange={(e) => setCsvText(e.target.value)} placeholder={'name,phone\nRahul Sharma,+91 98123 45678'} rows={6} />
           </div>
-          <div className="csv-hint">Need a template? <button className="btn ghost sm" onClick={downloadSample}>Download sample.csv</button></div>
+          <div className="csv-hint">Need a template? <button className="btn ghost sm" onClick={downloadSample}>Download sample.csv</button>
+            {csvText && <> · {parseCsv(csvText).length} rows detected</>}</div>
+          <div className="csv-hint">Numbers contacted in the last 30 days, or who replied STOP, are skipped automatically.</div>
+          {importResult?.skippedRows?.length > 0 && (
+            <div className="card" style={{ marginTop: 10, padding: 12, maxHeight: 180, overflow: 'auto' }}>
+              <b style={{ fontSize: 13 }}>Added {importResult.added}, skipped {importResult.skipped}:</b>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
+                {importResult.skippedRows.map((r, i) => <li key={i}>{r.name || '—'} {r.phone ? `(${r.phone})` : ''} — {r.reason}</li>)}
+              </ul>
+            </div>
+          )}
           <div className="modal-actions">
             <button type="button" className="btn secondary" onClick={() => setImportOpen(false)}>Cancel</button>
-            <button type="button" className="btn" onClick={doImport}>Import</button>
+            <button type="button" className="btn" onClick={doImport} disabled={importing}>{importing ? 'Importing…' : 'Import'}</button>
           </div>
+        </Modal>
+      )}
+
+      {addOpen && (
+        <Modal title={copy.quickAddTitle || `Add ${copy.person}`} sub="They'll get your WhatsApp review request after the delay set in Settings (never between 9pm and 9am)." onClose={() => setAddOpen(false)}>
+          <form onSubmit={doAdd}>
+            <div className="field">
+              <label>Name</label>
+              <input className="input" value={addName} onChange={(e) => setAddName(e.target.value)} placeholder={`${copy.personTitle} name`} autoFocus required maxLength={120} />
+            </div>
+            <div className="field">
+              <label>WhatsApp number</label>
+              <input className="input" value={addPhone} onChange={(e) => setAddPhone(e.target.value)} placeholder="98765 43210" inputMode="tel" required maxLength={30} />
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn secondary" onClick={() => setAddOpen(false)}>Cancel</button>
+              <button type="submit" className="btn" disabled={adding}>{adding ? 'Adding…' : 'Add & schedule'}</button>
+            </div>
+          </form>
         </Modal>
       )}
 
@@ -368,14 +437,45 @@ export default function Customers() {
   );
 }
 
+function splitCsvLine(line) {
+  const out = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cur += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',' || ch === ';' || ch === '\t') { out.push(cur.trim()); cur = ''; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+/** Parse "name,phone" CSV. Detects header columns like Name / Customer, Phone / Mobile / WhatsApp. */
 function parseCsv(text) {
-  const lines = text.trim().split(/\r?\n/).filter(Boolean);
+  const lines = String(text || '').replace(/^\uFEFF/, '').trim().split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length) return [];
+  let nameIdx = 0;
+  let phoneIdx = 1;
+  let start = 0;
+  const header = splitCsvLine(lines[0]).map((h) => h.toLowerCase());
+  const looksLikeHeader = header.some((h) => /name|phone|mobile|whatsapp|number|contact/.test(h)) && !/\d{6,}/.test(lines[0]);
+  if (looksLikeHeader) {
+    start = 1;
+    const n = header.findIndex((h) => /name|customer/.test(h));
+    const p = header.findIndex((h) => /phone|mobile|whatsapp|number|contact/.test(h));
+    if (n >= 0) nameIdx = n;
+    if (p >= 0) phoneIdx = p;
+  }
   const rows = [];
-  for (let i = 0; i < lines.length; i++) {
-    const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
-    if (i === 0 && /name/i.test(cols[0] || '')) continue;
-    const name = cols[0];
-    const phone = cols[1] || (cols.length > 2 ? cols[2] : '');
+  for (let i = start; i < lines.length; i++) {
+    const cols = splitCsvLine(lines[i]);
+    const name = cols[nameIdx];
+    const phone = cols[phoneIdx];
     if (name && phone) rows.push({ name, phone });
   }
   return rows;

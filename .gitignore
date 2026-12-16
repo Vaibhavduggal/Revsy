@@ -18,3 +18,7 @@ demo.json
 supabase/.temp/
 .agents/
 .tmp/
+
+# Local env dumps / logs that were committed by accident before
+server/SUPABASE_*
+server_output.txt

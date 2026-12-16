@@ -1,0 +1,67 @@
+/* Public QR review page — mobile-first, scanned at the counter/table. */
+.pr-shell {
+  min-height: 100vh;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 24px 16px;
+  background: linear-gradient(160deg, var(--bg-gradient-start) 0%, var(--bg-gradient-end) 100%);
+}
+.pr-card {
+  width: 100%; max-width: 420px;
+  background: var(--cream);
+  border-radius: 22px;
+  box-shadow: var(--shadow-lg);
+  padding: 28px 22px 22px;
+  text-align: center;
+}
+.pr-loading { color: var(--muted); }
+.pr-biz { font-family: var(--font-display); font-size: 22px; font-weight: 600; color: var(--ink); }
+.pr-address { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.pr-title { font-family: var(--font-display); font-size: 26px; margin: 22px 0 6px; }
+.pr-sub { color: var(--muted); font-size: 15px; line-height: 1.45; margin-bottom: 18px; }
+.pr-faces { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 8px 0 4px; }
+.pr-face {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  background: #fff; border: 1px solid var(--line); border-radius: 14px;
+  padding: 12px 2px; transition: transform .12s ease, border-color .12s ease;
+}
+.pr-face:hover, .pr-face:focus-visible { transform: translateY(-2px); border-color: var(--accent-line); outline: none; }
+.pr-emoji { font-size: 32px; line-height: 1; }
+.pr-face-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+.pr-big-emoji { font-size: 48px; margin-top: 18px; }
+.pr-btn {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  width: 100%; padding: 14px 18px; border-radius: 12px; border: 0;
+  background: var(--ink); color: #fff; font-size: 16px; font-weight: 600;
+}
+.pr-btn:disabled { opacity: .6; }
+.pr-btn-ghost { background: #fff; color: var(--ink); border: 1px solid var(--line); font-size: 14px; }
+.pr-link { background: none; border: 0; color: var(--accent); font-size: 14px; font-weight: 600; margin-top: 14px; padding: 6px; }
+.pr-form { text-align: left; }
+.pr-form .pr-title, .pr-form .pr-sub { text-align: center; }
+.pr-form .pr-link { display: block; margin: 10px auto 0; }
+.pr-input {
+  width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
+  background: #fff; font: inherit; font-size: 15px; color: var(--ink); margin-bottom: 10px; resize: vertical;
+}
+.pr-input:focus { outline: 2px solid var(--accent-line); border-color: transparent; }
+.pr-row { display: grid; grid-template-columns: 1fr; gap: 0; }
+.pr-error { color: var(--warn); font-size: 13px; margin-bottom: 10px; }
+.pr-footer-link { display: inline-block; margin-top: 18px; font-size: 12px; color: var(--muted); text-decoration: underline; }
+.pr-powered { margin-top: 14px; font-size: 11px; color: rgba(28, 25, 23, .55); letter-spacing: .04em; }
+
+/* Printable QR poster (Settings → "Print QR poster") */
+@media print {
+  body * { visibility: hidden; }
+  .qr-poster, .qr-poster * { visibility: visible; }
+  .qr-poster { position: fixed; inset: 0; margin: 0; box-shadow: none !important; }
+  .qr-poster .no-print { display: none !important; }
+}
+.qr-poster {
+  background: #fff; color: var(--ink); text-align: center;
+  padding: 40px 32px; border-radius: 18px; border: 1px solid var(--line);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+}
+.qr-poster h2 { font-family: var(--font-display); font-size: 34px; }
+.qr-poster .qr-poster-biz { font-size: 18px; color: var(--muted); }
+.qr-poster img { width: 260px; height: 260px; image-rendering: pixelated; }
+.qr-poster .qr-poster-hint { font-size: 14px; color: var(--muted); }

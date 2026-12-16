@@ -115,11 +115,13 @@ export default function Onboarding() {
     finally { setSavingProfile(false); }
   };
 
-  const connectGoogle = () => {
-    const token = getToken();
-    if (!token) return show('Not authenticated');
+  const connectGoogle = async () => {
+    if (!getToken()) return show('Not authenticated');
     markOnboardingIntent();
-    window.location.href = `/api/auth/google?token=${encodeURIComponent(token)}`;
+    try {
+      const { url } = await api.googleConnectUrl();
+      window.location.href = url;
+    } catch (err) { show(err.message); }
   };
 
   const pickLocation = async (loc) => {

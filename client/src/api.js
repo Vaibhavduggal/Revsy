@@ -32,7 +32,11 @@ async function baseRequest(method, path, body, tokenGetter) {
     }
   }
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.code = data.code;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -61,7 +65,10 @@ export const api = {
   dashboard: () => request('GET', '/dashboard'),
   customers: () => request('GET', '/customers'),
   customer: (id) => request('GET', `/customers/${id}`),
-  addCustomer: (name, phone) => request('POST', '/customers', { name, phone }),
+  addCustomer: (name, phone, opts = {}) => request('POST', '/customers', { name, phone, ...opts }),
+  googleConnectUrl: () => request('POST', '/auth/google/connect-url'),
+  publicBusiness: (id) => request('GET', `/public/b/${encodeURIComponent(id)}`),
+  publicFeedback: (id, payload) => request('POST', `/public/b/${encodeURIComponent(id)}/feedback`, payload),
   importCustomers: (customers) => request('POST', '/customers/import', { customers }),
   updateCustomer: (id, fields) => request('PUT', `/customers/${id}`, fields),
   sendNow: (id) => request('POST', `/customers/${id}/send`),
@@ -112,3 +119,18 @@ export const adminApi = {
   approve: (id) => adminRequest('POST', `/admin/businesses/${id}/approve`),
   reject: (id) => adminRequest('POST', `/admin/businesses/${id}/reject`),
 };
+/**
+ * Add a customer; if they were already contacted recently, ask before sending again.
+ * Returns the API result, or null if the owner chose not to resend.
+ */
+export async function addCustomerConfirming(name, phone) {
+  try {
+    return await api.addCustomer(name, phone);
+  } catch (err) {
+    if (err.code === 'duplicate_recent' && window.confirm(`${err.message}.\n\nSend them another review request anyway?`)) {
+      return api.addCustomer(name, phone, { force: true });
+    }
+    if (err.code === 'duplicate_recent') return null;
+    throw err;
+  }
+}

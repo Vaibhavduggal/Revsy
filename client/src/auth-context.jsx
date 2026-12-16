@@ -5,7 +5,7 @@ const AuthContext = createContext(null);
 
 function mergeBusiness(data, settings, onboarding) {
   return {
-    id: data.business?.id || getToken(),
+    id: data.business?.id || settings?.businessId,
     ...data.business,
     name: data.business?.name || settings?.businessName,
     ...settings,
@@ -26,7 +26,7 @@ export function AuthProvider({ children }) {
     if (getToken()) {
       Promise.all([api.settings(), api.onboardingStatus().catch(() => ({ onboardingCompleted: true }))])
         .then(([s, o]) => setBusiness({
-          id: s.businessId || getToken(),
+          id: s.businessId,
           name: s.businessName,
           ...s,
           onboardingCompleted: o.onboardingCompleted,
