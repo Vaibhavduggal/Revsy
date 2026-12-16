@@ -217,6 +217,7 @@
   font-weight: 700;
   cursor: pointer;
   font-family: inherit;
+  text-decoration: none;
   color: #FFFBEB;
   background: linear-gradient(135deg, #B45309 0%, #92400E 55%, #78350F 100%);
   box-shadow: 0 10px 28px color-mix(in srgb, #B45309 35%, transparent);

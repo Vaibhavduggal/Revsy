@@ -1,12 +1,13 @@
 import { Logo } from '../Icons.jsx';
 import '../../styles-bohemian.css';
 
-export default function WaitingForApproval({
-  businessName,
-  googleConnected,
-  googleAccountEmail,
-  onConnectGoogle,
-}) {
+// Shown after a new business saves its profile. Nothing else unlocks until the
+// owner has had an onboarding call with Vaibhav and approved the account.
+export default function WaitingForApproval({ businessName, bookingUrl, contactEmail }) {
+  const mailto = contactEmail
+    ? `mailto:${contactEmail}?subject=${encodeURIComponent(`Revsy onboarding call${businessName ? ` for ${businessName}` : ''}`)}`
+    : null;
+
   return (
     <div className="boho-shell" role="status" aria-live="polite">
       <div className="boho-orbs" aria-hidden="true">
@@ -19,43 +20,38 @@ export default function WaitingForApproval({
           <Logo />
           <span>Revsy</span>
         </div>
-        <p className="boho-kicker">Almost there</p>
-        <h1 className="boho-title">Waiting for approval</h1>
+        <p className="boho-kicker">One quick call first</p>
+        <h1 className="boho-title">Let's talk before setup</h1>
         <p className="boho-lead">
-          {businessName ? (
-            <>We received your request for <strong>{businessName}</strong>. Our team is reviewing your account — usually within a day.</>
-          ) : (
-            <>We received your request. Our team is reviewing your account — usually within a day.</>
-          )}
+          {businessName ? <>Thanks for signing up <strong>{businessName}</strong>. </> : <>Thanks for signing up. </>}
+          Before you connect anything, we do a short 15-minute call to understand your business and set Revsy up the right way for you.
         </p>
 
         <ul className="boho-steps">
           <li className="done">Account created</li>
-          <li className={googleConnected ? 'done' : 'current'}>
-            {googleConnected ? 'Google connected' : 'Connect Google (recommended while you wait)'}
-          </li>
-          <li className="pending">Admin approval</li>
-          <li className="pending">WhatsApp setup</li>
+          <li className="current">Onboarding call with Vaibhav</li>
+          <li className="pending">Connect Google</li>
+          <li className="pending">Connect WhatsApp</li>
         </ul>
 
-        {googleConnected ? (
-          <div className="boho-pill">
-            <span className="boho-pulse" aria-hidden="true" />
-            Checking for approval every few seconds…
-          </div>
+        {bookingUrl ? (
+          <a className="boho-btn" href={bookingUrl} target="_blank" rel="noreferrer">
+            Book your 15-minute call
+          </a>
+        ) : mailto ? (
+          <a className="boho-btn" href={mailto}>
+            Email Vaibhav to pick a time
+          </a>
         ) : (
-          <button type="button" className="boho-btn" onClick={onConnectGoogle}>
-            Connect Google Business Profile
-          </button>
+          <div className="boho-pill">We'll email you within a day to pick a time.</div>
         )}
 
-        {googleConnected && googleAccountEmail ? (
-          <p className="boho-meta">Signed in as {googleAccountEmail}</p>
-        ) : null}
+        <div className="boho-pill" style={{ marginTop: 14 }}>
+          <span className="boho-pulse" aria-hidden="true" />
+          This page unlocks by itself right after our call.
+        </div>
 
-        <p className="boho-foot">
-          Need help? Reply to the message from your Revsy contact — we approve businesses personally.
-        </p>
+        {contactEmail ? <p className="boho-meta">Questions? {contactEmail}</p> : null}
       </div>
     </div>
   );
